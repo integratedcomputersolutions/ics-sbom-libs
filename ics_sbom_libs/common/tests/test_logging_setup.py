@@ -90,7 +90,9 @@ class TestLogLevels(unittest.TestCase):
         result = _log_level_tester(test_level)
 
         self.assertEqual(
-            result, f"ERROR:{test_name}_test:error message\n" f"CRITICAL:{test_name}_test:critical message\n"
+            result,
+            f"ERROR:{test_name}_test:error message\n"
+            f"CRITICAL:{test_name}_test:critical message\n"
         )
 
 
@@ -172,7 +174,9 @@ class TestArgParsedLogLevels(unittest.TestCase):
         result = _log_level_tester(logging_setup.handle_log_arg(args))
 
         self.assertEqual(
-            result, f"ERROR:{test_name}_test:error message\n" f"CRITICAL:{test_name}_test:critical message\n"
+            result,
+            f"ERROR:{test_name}_test:error message\n"
+            f"CRITICAL:{test_name}_test:critical message\n"
         )
 
 
