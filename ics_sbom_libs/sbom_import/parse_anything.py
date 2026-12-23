@@ -542,16 +542,14 @@ def print_package_table(doc: SPDXDocument):
         license_width = license_width if len(package_license) < license_width else len(package_license)
 
     # Set the format
-    table_format = " ".join(
-        [
-            "\t{:>5}",
-            "{:<" + f"{name_width}" + "}",
-            "{:<" + f"{version_width}" + "}",
-            "{:<" + f"{license_width}" + "}",
-            "{:<" + f"{vendors_width}" + "}",
-            "{:<" + f"{related_width}" + "}",
-        ]
-    )
+    table_format = " ".join([
+        "\t{:>5}",
+        "{:<" + f"{name_width}" + "}",
+        "{:<" + f"{version_width}" + "}",
+        "{:<" + f"{license_width}" + "}",
+        "{:<" + f"{vendors_width}" + "}",
+        "{:<" + f"{related_width}" + "}",
+    ])
 
     # Print Header
     print("Packages Table:")
