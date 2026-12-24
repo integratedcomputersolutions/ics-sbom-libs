@@ -279,9 +279,15 @@ def process(spdx_document: SPDXDocument, db_path: pathlib.Path):
         if not cpe.cve_list:
             continue
 
+        # Every package carrying this CPE gets the CVEs found for it. A package can be
+        # listed more than once under one CPE (a repeated externalRef), and match_results
+        # is keyed by package name, so assign once per name to avoid double-adding.
+        assigned: set[str] = set()
         for package in unique_cpes[cpe.cpe]:
+            if package.name in assigned:
+                continue
+            assigned.add(package.name)
             match_results[package.name].cve_list += cpe.cve_list
-            break
 
     return list(match_results.values())
 
