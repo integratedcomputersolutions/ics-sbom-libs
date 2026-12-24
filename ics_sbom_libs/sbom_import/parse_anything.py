@@ -31,6 +31,7 @@ from spdx_tools.spdx.model import ActorType as SPDXActorType
 
 from ics_sbom_libs.sbom_import.spdx_tag_value.parse import parse_from_tag_value_file
 from ics_sbom_libs.sbom_import.spdx_json.parse import parse_from_json_file, parse_from_json
+from ics_sbom_libs.sbom_import.yocto_recipe import build_recipe_index, inherit_recipe_cpes, is_recipe_doc
 
 log = logging.getLogger(__name__)
 
@@ -518,6 +519,41 @@ class FilteredParser:
             doc.annotations += file_doc.annotations
             doc.relationships += file_doc.relationships
             doc.extracted_licensing_info += file_doc.extracted_licensing_info
+
+        # Recipe documents the selection excluded (e.g. -t packages) are parsed as
+        # metadata: the runtime packages generated from them inherit the recipe's
+        # CPEs, but the recipe documents themselves never become scan results
+        # (ics-sbom-libs#34).
+        selected = {f.name for f in files}
+        recipe_index = build_recipe_index(doc.packages)
+        metadata_count = 0
+        for member in tf.getmembers():
+            if member.isdir() or member.name in selected or not is_recipe_doc(member.name):
+                continue
+            if _INDEX_DIRS.intersection(member.name.split("/")):
+                continue
+            try:
+                file_doc = parse_from_json(tf.extractfile(member))
+            except Exception as e:
+                # Metadata is best-effort: an unreadable recipe document only means
+                # the packages resolved to it keep the name-based CPE fallback.
+                log.warning(f"Failed to read recipe document {member.name}: {e}")
+                continue
+            namespace = file_doc.creation_info.document_namespace
+            if namespace:
+                if namespace in seen_namespaces:
+                    continue
+                seen_namespaces.add(namespace)
+            metadata_count += 1
+            for pkg in file_doc.packages:
+                recipe_index.setdefault(pkg.spdx_id, pkg)
+
+        enriched = inherit_recipe_cpes(doc.packages, recipe_index, doc.relationships)
+        if enriched:
+            log.debug(
+                f"Inherited recipe CPEs for {enriched} packages "
+                f"({metadata_count} recipe documents read as metadata, {len(recipe_index)} recipes indexed)."
+            )
 
         return doc
 
