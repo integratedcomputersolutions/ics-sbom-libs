@@ -34,6 +34,10 @@ from ics_sbom_libs.sbom_import.spdx_json.parse import parse_from_json_file, pars
 
 log = logging.getLogger(__name__)
 
+# Index directories in Yocto SPDX exports hold copies or symlinks of documents that already exist at
+# their canonical location. Parsing them as well would duplicate every result, so they are never read.
+_INDEX_DIRS = {"by-hash", "by-namespace"}
+
 
 class FilterList:
     def __init__(self):
@@ -474,6 +478,19 @@ class FilteredParser:
         else:
             files = [f for f in tf.getmembers() if not f.isdir() and ".spdx" in f.name]
 
+        # A pattern fragment can match the same member more than once (identical fragments occur when a
+        # document exists at two paths), so select each member at most once and never from an index
+        # directory; parsing a document twice duplicates every result (ics-sbom-libs#42).
+        seen_members: set[str] = set()
+        unique_files = []
+        for f in files:
+            if f.name in seen_members or _INDEX_DIRS.intersection(f.name.split("/")):
+                continue
+            seen_members.add(f.name)
+            unique_files.append(f)
+        files = unique_files
+
+        seen_namespaces: set[str] = set()
         for file in (pbar := tqdm(files, desc="Processing packages", unit="package")):
             if name_filter.search(file.name):
                 continue
@@ -485,6 +502,16 @@ class FilteredParser:
             pbar.set_postfix_str(pname.name)
             contents = tf.extractfile(file)
             file_doc = parse_from_json(contents)
+
+            # The same document can still be archived under two paths; a repeated namespace means a
+            # duplicate copy, so keep only the first one encountered.
+            namespace = file_doc.creation_info.document_namespace
+            if namespace:
+                if namespace in seen_namespaces:
+                    log.debug(f"Skipping duplicate document {pname.name} ({namespace}).")
+                    continue
+                seen_namespaces.add(namespace)
+
             doc.packages += file_doc.packages
             doc.files += file_doc.files
             doc.snippets += file_doc.snippets
@@ -542,16 +569,14 @@ def print_package_table(doc: SPDXDocument):
         license_width = license_width if len(package_license) < license_width else len(package_license)
 
     # Set the format
-    table_format = " ".join(
-        [
-            "\t{:>5}",
-            "{:<" + f"{name_width}" + "}",
-            "{:<" + f"{version_width}" + "}",
-            "{:<" + f"{license_width}" + "}",
-            "{:<" + f"{vendors_width}" + "}",
-            "{:<" + f"{related_width}" + "}",
-        ]
-    )
+    table_format = " ".join([
+        "\t{:>5}",
+        "{:<" + f"{name_width}" + "}",
+        "{:<" + f"{version_width}" + "}",
+        "{:<" + f"{license_width}" + "}",
+        "{:<" + f"{vendors_width}" + "}",
+        "{:<" + f"{related_width}" + "}",
+    ])
 
     # Print Header
     print("Packages Table:")
