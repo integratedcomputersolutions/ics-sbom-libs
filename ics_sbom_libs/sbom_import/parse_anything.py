@@ -31,8 +31,13 @@ from spdx_tools.spdx.model import ActorType as SPDXActorType
 
 from ics_sbom_libs.sbom_import.spdx_tag_value.parse import parse_from_tag_value_file
 from ics_sbom_libs.sbom_import.spdx_json.parse import parse_from_json_file, parse_from_json
+from ics_sbom_libs.sbom_import.yocto_recipe import build_recipe_index, inherit_recipe_cpes, is_recipe_doc
 
 log = logging.getLogger(__name__)
+
+# Index directories in Yocto SPDX exports hold copies or symlinks of documents that already exist at
+# their canonical location. Parsing them as well would duplicate every result, so they are never read.
+_INDEX_DIRS = {"by-hash", "by-namespace"}
 
 
 class FilterList:
@@ -474,6 +479,19 @@ class FilteredParser:
         else:
             files = [f for f in tf.getmembers() if not f.isdir() and ".spdx" in f.name]
 
+        # A pattern fragment can match the same member more than once (identical fragments occur when a
+        # document exists at two paths), so select each member at most once and never from an index
+        # directory; parsing a document twice duplicates every result (ics-sbom-libs#42).
+        seen_members: set[str] = set()
+        unique_files = []
+        for f in files:
+            if f.name in seen_members or _INDEX_DIRS.intersection(f.name.split("/")):
+                continue
+            seen_members.add(f.name)
+            unique_files.append(f)
+        files = unique_files
+
+        seen_namespaces: set[str] = set()
         for file in (pbar := tqdm(files, desc="Processing packages", unit="package")):
             if name_filter.search(file.name):
                 continue
@@ -485,12 +503,57 @@ class FilteredParser:
             pbar.set_postfix_str(pname.name)
             contents = tf.extractfile(file)
             file_doc = parse_from_json(contents)
+
+            # The same document can still be archived under two paths; a repeated namespace means a
+            # duplicate copy, so keep only the first one encountered.
+            namespace = file_doc.creation_info.document_namespace
+            if namespace:
+                if namespace in seen_namespaces:
+                    log.debug(f"Skipping duplicate document {pname.name} ({namespace}).")
+                    continue
+                seen_namespaces.add(namespace)
+
             doc.packages += file_doc.packages
             doc.files += file_doc.files
             doc.snippets += file_doc.snippets
             doc.annotations += file_doc.annotations
             doc.relationships += file_doc.relationships
             doc.extracted_licensing_info += file_doc.extracted_licensing_info
+
+        # Recipe documents the selection excluded (e.g. -t packages) are parsed as
+        # metadata: the runtime packages generated from them inherit the recipe's
+        # CPEs, but the recipe documents themselves never become scan results
+        # (ics-sbom-libs#34).
+        selected = {f.name for f in files}
+        recipe_index = build_recipe_index(doc.packages)
+        metadata_count = 0
+        for member in tf.getmembers():
+            if member.isdir() or member.name in selected or not is_recipe_doc(member.name):
+                continue
+            if _INDEX_DIRS.intersection(member.name.split("/")):
+                continue
+            try:
+                file_doc = parse_from_json(tf.extractfile(member))
+            except Exception as e:
+                # Metadata is best-effort: an unreadable recipe document only means
+                # the packages resolved to it keep the name-based CPE fallback.
+                log.warning(f"Failed to read recipe document {member.name}: {e}")
+                continue
+            namespace = file_doc.creation_info.document_namespace
+            if namespace:
+                if namespace in seen_namespaces:
+                    continue
+                seen_namespaces.add(namespace)
+            metadata_count += 1
+            for pkg in file_doc.packages:
+                recipe_index.setdefault(pkg.spdx_id, pkg)
+
+        enriched = inherit_recipe_cpes(doc.packages, recipe_index, doc.relationships)
+        if enriched:
+            log.debug(
+                f"Inherited recipe CPEs for {enriched} packages "
+                f"({metadata_count} recipe documents read as metadata, {len(recipe_index)} recipes indexed)."
+            )
 
         return doc
 
@@ -542,16 +605,14 @@ def print_package_table(doc: SPDXDocument):
         license_width = license_width if len(package_license) < license_width else len(package_license)
 
     # Set the format
-    table_format = " ".join(
-        [
-            "\t{:>5}",
-            "{:<" + f"{name_width}" + "}",
-            "{:<" + f"{version_width}" + "}",
-            "{:<" + f"{license_width}" + "}",
-            "{:<" + f"{vendors_width}" + "}",
-            "{:<" + f"{related_width}" + "}",
-        ]
-    )
+    table_format = " ".join([
+        "\t{:>5}",
+        "{:<" + f"{name_width}" + "}",
+        "{:<" + f"{version_width}" + "}",
+        "{:<" + f"{license_width}" + "}",
+        "{:<" + f"{vendors_width}" + "}",
+        "{:<" + f"{related_width}" + "}",
+    ])
 
     # Print Header
     print("Packages Table:")
