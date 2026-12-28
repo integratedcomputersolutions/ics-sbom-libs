@@ -27,6 +27,7 @@ from spdx_tools.spdx.model import SpdxNoAssertion
 from ics_sbom_libs.cve_match import cvematcher
 from ics_sbom_libs.cve_match.cpe_match_results import CpeMatchResult
 from ics_sbom_libs.common.vulnerability import Vulnerability
+from ics_sbom_libs.sbom_import.yocto_recipe import FixedInBuild
 
 CPE1 = "cpe:2.3:a:test_vendor:alpha:1.0:*:*:*:*:*:*:*"
 CPE2 = "cpe:2.3:a:test_vendor:beta:2.0:*:*:*:*:*:*:*"
@@ -139,6 +140,65 @@ class AssignmentTestCase(unittest.TestCase):
         )
         self.assertEqual(got["alpha"], ["CVE-2024-0001"])
         self.assertEqual(got["clean"], [])
+
+
+class FixedInBuildTestCase(unittest.TestCase):
+    def setUp(self):
+        env = mock.patch.dict(os.environ, {"MATCH_USE_PARALLEL": "FALSE"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_process_annotates_matched_and_filters_unmatched(self):
+        doc = make_document(make_package("alpha", [CPE1]))
+        fixed = {
+            "SPDXRef-Package-alpha": FixedInBuild(
+                cves=("CVE-2024-0001", "CVE-2024-9999"),
+                note="recipe alpha: CVEs fixed: CVE-2024-0001 CVE-2024-9999",
+            )
+        }
+
+        def finder(cpe, db_path):
+            result = CpeMatchResult(cpe)
+            result.append_cve(make_vulnerability("CVE-2024-0001"))
+            result.append_cve(make_vulnerability("CVE-2024-0002"))
+            return result
+
+        with mock.patch.object(cvematcher, "find_cves_for_cpe", side_effect=finder):
+            results = cvematcher.process(doc, Path("/nonexistent.db"), fixed)
+        alpha = {r.name: r for r in results}["alpha"]
+        self.assertEqual(sorted(v.cve_number for v in alpha.cve_list), ["CVE-2024-0001", "CVE-2024-0002"])
+        # CVE-2024-9999 never matched, so it must not carry an annotation.
+        self.assertEqual(list(alpha.fixed_cves), ["CVE-2024-0001"])
+        self.assertIn("recipe alpha", alpha.fixed_cves["CVE-2024-0001"])
+
+    def test_matcher_counts_exclude_fixed(self):
+        doc = make_document(make_package("alpha", [CPE1]), make_package("beta", [CPE1]))
+        doc.fixed_in_build = {
+            "SPDXRef-Package-alpha": FixedInBuild(
+                ("CVE-2024-0001", "CVE-2024-0002"), "recipe alpha: CVEs fixed: CVE-2024-0001 CVE-2024-0002"
+            ),
+            "SPDXRef-Package-beta": FixedInBuild(("CVE-2024-0001",), "recipe beta: CVEs fixed: CVE-2024-0001"),
+        }
+
+        def finder(cpe, db_path):
+            result = CpeMatchResult(cpe)
+            result.append_cve(make_vulnerability("CVE-2024-0001"))
+            result.append_cve(make_vulnerability("CVE-2024-0002"))
+            return result
+
+        matcher = cvematcher.CveMatcher(Path("/nonexistent.db"))
+        matcher.spdx_document = doc
+        with mock.patch.object(cvematcher, "find_cves_for_cpe", side_effect=finder):
+            matcher.process()
+
+        # alpha: every matched CVE fixed in build -> clean; beta: CVE-2024-0002 unfixed -> dirty.
+        self.assertEqual(matcher.clean_package_count, 1)
+        self.assertEqual(matcher.dirty_package_count, 1)
+        self.assertEqual(matcher.total_cve_count, 1)
+        alpha = next(r for r in matcher.result_list if r.name == "alpha")
+        self.assertEqual(alpha.unfixed_cve_list, [])
+        self.assertEqual(alpha.get_severity_info()["HIGH"], 0)
+        self.assertEqual(alpha.get_severity_info(include_fixed=True)["HIGH"], 2)
 
 
 if __name__ == "__main__":

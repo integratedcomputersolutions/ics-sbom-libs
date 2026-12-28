@@ -31,7 +31,12 @@ from spdx_tools.spdx.model import ActorType as SPDXActorType
 
 from ics_sbom_libs.sbom_import.spdx_tag_value.parse import parse_from_tag_value_file
 from ics_sbom_libs.sbom_import.spdx_json.parse import parse_from_json_file, parse_from_json
-from ics_sbom_libs.sbom_import.yocto_recipe import build_recipe_index, inherit_recipe_cpes, is_recipe_doc
+from ics_sbom_libs.sbom_import.yocto_recipe import (
+    build_recipe_index,
+    fixed_in_build_from_recipes,
+    inherit_recipe_cpes,
+    is_recipe_doc,
+)
 
 log = logging.getLogger(__name__)
 
@@ -554,6 +559,15 @@ class FilteredParser:
                 f"Inherited recipe CPEs for {enriched} packages "
                 f"({metadata_count} recipe documents read as metadata, {len(recipe_index)} recipes indexed)."
             )
+
+        # Fixed-in-build data (ics-sbom-libs#35) travels as a documented side channel:
+        # doc.fixed_in_build maps a package spdx_id to a yocto_recipe.FixedInBuild.
+        # The matcher reads it with getattr, so non-Yocto documents and the -l lookup
+        # path (which builds its own document) are unaffected.
+        fixed_in_build = fixed_in_build_from_recipes(doc.packages, doc.relationships, recipe_index)
+        if fixed_in_build:
+            doc.fixed_in_build = fixed_in_build
+            log.debug(f"Marked {len(fixed_in_build)} packages with recipe fixed-in-build CVEs.")
 
         return doc
 

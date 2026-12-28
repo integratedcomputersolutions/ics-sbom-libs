@@ -2,18 +2,25 @@
 # SPDX-FileCopyrightText: 2026 Ics inc.
 # SPDX-FileContributor: Michael Dingwall <mdingwall@ics.com>
 
-"""Yocto SPDX export helpers: recipe resolution and CPE inheritance (ics-sbom-libs#34).
+"""Yocto SPDX export helpers: recipe resolution, CPE inheritance, and fixed-in-build data.
 
-Yocto exports carry the authoritative CPEs on the recipe documents while the runtime
-package documents have none. Runtime packages relate to their recipe through a
-GENERATED_FROM relationship whose target is "DocumentRef-<name>:SPDXRef-Recipe-<name>".
-Resolution happens against the SPDXIDs of packages already present in the (merged)
-document, so the per-document externalDocumentRefs - which the tarball merge drops -
-are not needed.
+ics-sbom-libs#34: Yocto exports carry the authoritative CPEs on the recipe documents
+while the runtime package documents have none. Runtime packages relate to their recipe
+through a GENERATED_FROM relationship whose target is
+"DocumentRef-<name>:SPDXRef-Recipe-<name>". Resolution happens against the SPDXIDs of
+packages already present in the (merged) document, so the per-document
+externalDocumentRefs - which the tarball merge drops - are not needed.
+
+ics-sbom-libs#35: recipe documents also carry the CVEs the build already patched in
+their package-level ``sourceInfo`` ("CVEs fixed: ...", written by
+create-spdx.bbclass). ``fixed_in_build_from_recipes`` extracts those CVE IDs for
+resolved runtime packages so downstream layers can mark them as resolved.
 """
 
 import copy
 import logging
+import re
+from typing import NamedTuple
 
 from spdx_tools.spdx.model import ExternalPackageRefCategory, RelationshipType
 
@@ -80,3 +87,39 @@ def inherit_recipe_cpes(packages, recipe_index, relationships) -> int:
         if added:
             enriched += 1
     return enriched
+
+
+# The create-spdx.bbclass convention is "CVEs fixed: CVE-X CVE-Y" in a recipe's
+# sourceInfo. CVE IDs are extracted with the plain pattern from the issue spec so
+# wording changes do not silently stop marking; this applies only to the
+# machine-generated sourceInfo of recipes, never to runtime package text.
+CVE_PATTERN = re.compile(r"CVE-\d+-\d+")
+
+
+class FixedInBuild(NamedTuple):
+    """A package's fixed-in-build data: the CVE numbers fixed in build, and a note
+    explaining how they were resolved (recipe name plus its raw sourceInfo text)."""
+
+    cves: tuple
+    note: str
+
+
+def fixed_in_build_from_recipes(packages, relationships, recipe_index) -> dict:
+    """Map each resolved package's spdx_id to its FixedInBuild (ics-sbom-libs#35).
+
+    Packages without a resolvable recipe, or whose recipe sourceInfo contains no CVE
+    IDs, are absent from the result. The note preserves the recipe name and the raw
+    sourceInfo so output layers (e.g. VEX justification) can explain how a CVE was
+    resolved.
+    """
+    resolved = resolve_recipe_packages(packages, relationships, recipe_index)
+    fixed: dict = {}
+    for pkg in packages:
+        recipe = resolved.get(pkg.spdx_id)
+        if recipe is None or not recipe.source_info:
+            continue
+        cves = sorted(set(CVE_PATTERN.findall(recipe.source_info)))
+        if not cves:
+            continue
+        fixed[pkg.spdx_id] = FixedInBuild(cves=tuple(cves), note=f"recipe {recipe.name}: {recipe.source_info}")
+    return fixed
