@@ -5,6 +5,7 @@
 # SPDX-FileContributor: Milo Kerr <mkerr@ics.com>
 
 import datetime
+import heapq
 import os
 
 from enum import Enum
@@ -172,25 +173,44 @@ class CveMatcher:
         for result in self.result_list:
             vuln_info = result.get_severity_info()
             if result.cve_list and table_output != MatchTableOutput.WithoutCvesOnly:
-                sorted_cves = sorted(result.cve_list)
-                shown_cves = sorted_cves if max_cves_per_package is None else sorted_cves[:max_cves_per_package]
+                if max_cves_per_package is None:
+                    shown_cves = sorted(result.cve_list)
+                else:
+                    # Partial selection instead of a full sort: identical output
+                    # (the first cap entries in sort order), but O(n log cap)
+                    # instead of O(n log n) — the kernel family alone is ~100M
+                    # comparisons per render pass (icsbom#27).
+                    shown_cves = heapq.nsmallest(max_cves_per_package, result.cve_list)
                 formated_cves = " ".join(
                     f"{vulnerability_styles[cve.severity].indicator}{cve.generate_cve_link_text()}"
                     + (" (fixed in build)" if cve.cve_number in result.fixed_cves else "")
                     for cve in shown_cves
                 )
-                if max_cves_per_package is not None and len(sorted_cves) > len(shown_cves):
-                    shown_count = len(shown_cves)
-                    remaining = sorted_cves[shown_count:]
+                if max_cves_per_package is not None and len(result.cve_list) > len(shown_cves):
+                    # Derive the remainder breakdown from counts (whole-list
+                    # totals minus what was shown) instead of materializing the
+                    # remaining list.
+                    total_severity = {"NONE": 0, "LOW": 0, "MEDIUM": 0, "HIGH": 0, "CRITICAL": 0}
+                    shown_severity = {"NONE": 0, "LOW": 0, "MEDIUM": 0, "HIGH": 0, "CRITICAL": 0}
+                    total_fixed = 0
+                    for cve in result.cve_list:
+                        total_severity[cve.severity] += 1
+                        if cve.cve_number in result.fixed_cves:
+                            total_fixed += 1
+                    shown_fixed = 0
+                    for cve in shown_cves:
+                        shown_severity[cve.severity] += 1
+                        if cve.cve_number in result.fixed_cves:
+                            shown_fixed += 1
                     breakdown = []
                     for severity in ("NONE", "LOW", "MEDIUM", "HIGH", "CRITICAL"):
-                        severity_count = sum(1 for cve in remaining if cve.severity == severity)
+                        severity_count = total_severity[severity] - shown_severity[severity]
                         if severity_count:
                             breakdown.append(f"{severity}: {severity_count}")
-                    fixed_count = sum(1 for cve in remaining if cve.cve_number in result.fixed_cves)
+                    fixed_count = total_fixed - shown_fixed
                     if fixed_count:
                         breakdown.append(f"fixed in build: {fixed_count}")
-                    formated_cves += f" …and {len(remaining)} more ({', '.join(breakdown)})"
+                    formated_cves += f" …and {len(result.cve_list) - len(shown_cves)} more ({', '.join(breakdown)})"
                 match_table.add_row(
                     f"{result.name}",
                     f"{result.version}",

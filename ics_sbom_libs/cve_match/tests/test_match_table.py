@@ -75,6 +75,36 @@ class MatchTableCapTestCase(unittest.TestCase):
         self.assertRegex(out, r"alpha │ 1\.0 │ 5 │ 0 │ 0 │ 2 │ 3 │ 0")
         self.assertRegex(out, r"Totals │ │ 5 │ 0 │ 0 │ 2 │ 3 │ 0")
 
+    def test_capped_output_matches_full_sort_equivalence_at_scale(self):
+        # 30 mixed-severity CVEs, cap 10: the shown entries and the breakdown
+        # must equal what a full sorted()[:10] / sorted()[10:] would produce
+        # (icsbom#27 partial-sort path).
+        result = MatchResult("bigpkg", "1.0")
+        sevs = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"]
+        for i in range(30):
+            result.append_cve(make_vuln(f"CVE-2024-{i:04d}", sevs[i % 5]))
+        result.fixed_cves = {"CVE-2024-0029": "recipe note"}  # sorts last -> stays hidden
+        self.matcher.result_list = [result]
+
+        full = sorted(result.cve_list)
+        shown, rest = full[:10], full[10:]
+        out = render(self.matcher, max_cves_per_package=10)
+
+        positions = [out.index(v.cve_number) for v in shown]
+        self.assertEqual(positions, sorted(positions), "shown CVEs must appear in sort order")
+        for hidden in rest:
+            self.assertNotIn(hidden.cve_number, out)
+
+        parts = []
+        for severity in ("NONE", "LOW", "MEDIUM", "HIGH", "CRITICAL"):
+            count = sum(1 for v in rest if v.severity == severity)
+            if count:
+                parts.append(f"{severity}: {count}")
+        fixed_rest = sum(1 for v in rest if v.cve_number in result.fixed_cves)
+        if fixed_rest:
+            parts.append(f"fixed in build: {fixed_rest}")
+        self.assertIn(f"…and {len(rest)} more ({', '.join(parts)})", out)
+
     def test_fixed_markers_and_fixed_breakdown(self):
         result = MatchResult("beta", "1.0")
         for i in range(4):
