@@ -58,6 +58,42 @@ class MatchResultFixedTestCase(unittest.TestCase):
         self.assertEqual(parts[3], "1")  # CVE count column
         self.assertIn("CVE-2021-1234 (fixed in build)", self.m.csvify)
 
+    def test_unfixed_list_is_memoized(self):
+        m = MatchResult("libacl", "2.3.2")
+        m.append_cve(make_vuln("CVE-2024-0001"))
+        m.append_cve(make_vuln("CVE-2024-0002"))
+        m.fixed_cves = {"CVE-2024-0001": "note"}
+        first = m.unfixed_cve_list
+        self.assertIs(first, m.unfixed_cve_list)
+        self.assertEqual([v.cve_number for v in first], ["CVE-2024-0002"])
+
+    def test_unfixed_cache_invalidates_on_append(self):
+        # With fixed_cves set the filtered list is rebuilt, so a fresh object
+        # after mutation proves invalidation. (Without fixed_cves the property
+        # returns the live cve_list by design - zero copy - so identity there
+        # carries no information.)
+        m = MatchResult("libacl", "2.3.2")
+        m.append_cve(make_vuln("CVE-2024-0001"))
+        m.append_cve(make_vuln("CVE-2024-0002"))
+        m.fixed_cves = {"CVE-2024-0001": "note"}
+        before = m.unfixed_cve_list
+        self.assertEqual([v.cve_number for v in before], ["CVE-2024-0002"])
+        m.append_cve(make_vuln("CVE-2024-0003"))
+        after = m.unfixed_cve_list
+        self.assertIsNot(before, after)
+        self.assertEqual([v.cve_number for v in after], ["CVE-2024-0002", "CVE-2024-0003"])
+
+    def test_unfixed_cache_invalidates_on_fixed_reassignment(self):
+        m = MatchResult("libacl", "2.3.2")
+        m.append_cve(make_vuln("CVE-2024-0001"))
+        m.fixed_cves = {}
+        before = m.unfixed_cve_list
+        self.assertIs(before, m.cve_list)
+        m.fixed_cves = {"CVE-2024-0001": "note"}
+        after = m.unfixed_cve_list
+        self.assertIsNot(before, after)
+        self.assertEqual(after, [])
+
     def test_all_fixed_package_stays_visible_as_zero_unfixed(self):
         m = MatchResult("libacl", "2.3.2")
         m.append_cve(make_vuln("CVE-2021-1234"))

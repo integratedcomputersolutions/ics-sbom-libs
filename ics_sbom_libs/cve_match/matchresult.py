@@ -25,16 +25,28 @@ class MatchResult:
 
     @property
     def unfixed_cve_list(self) -> list[Vulnerability]:
-        """The CVEs not fixed in build - what counts and severity totals report."""
+        """The CVEs not fixed in build - what counts and severity totals report.
+
+        Memoized: the table, summary, stringify, csvify, and VEX paths each read
+        it, and a package can carry thousands of CVEs, so the filtered list is
+        rebuilt only when it would change. The cache key detects every mutation
+        the pipeline performs: cve_list growth (append_cve or extend) changes
+        the length, and fixed_cves is always reassigned (never mutated in
+        place), which changes identity (icsbom#27).
+        """
+        cache = self.__dict__.get("_unfixed_cache")
+        if cache is not None and cache[0] == len(self.cve_list) and cache[1] is self.fixed_cves:
+            return cache[2]
         if not self.fixed_cves:
-            return self.cve_list
-        return [v for v in self.cve_list if v.cve_number not in self.fixed_cves]
+            unfixed = self.cve_list
+        else:
+            unfixed = [v for v in self.cve_list if v.cve_number not in self.fixed_cves]
+        self.__dict__["_unfixed_cache"] = (len(self.cve_list), self.fixed_cves, unfixed)
+        return unfixed
 
     def get_severity_info(self, include_fixed: bool = False):
         severity_counts = {"NONE": 0, "LOW": 0, "MEDIUM": 0, "HIGH": 0, "CRITICAL": 0}
-        for item in self.cve_list:
-            if not include_fixed and item.cve_number in self.fixed_cves:
-                continue
+        for item in self.cve_list if include_fixed else self.unfixed_cve_list:
             severity_counts[item.severity] += 1
 
         return severity_counts
