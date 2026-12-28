@@ -37,6 +37,15 @@ companion icsbom 2.0.0 requires `ics_sbom_libs >= 2.0.0`.
 
 ### Changed
 
+- **Match table caps per-package CVE enumeration** (icsbom#23):
+  `create_match_table` takes `max_cves_per_package` (default 25; `None`
+  disables). Cells past the cap are summarized as "…and N more
+  (severity breakdown, including a fixed-in-build count)". Counts,
+  severity columns, and the Totals row always report true numbers, and
+  machine-readable outputs (CSV, VEX) keep complete lists. Honest Yocto
+  coverage reaches ~9.7M CVE cells for one image scan, and rich's render
+  path was measured exploding to 73 GB RSS before any file is written —
+  the cap makes human surfaces navigable and renderable.
 - **Counts and severity totals exclude fixed-in-build CVEs by default**
   (#35): `MatchResult.get_severity_info(include_fixed=False)`,
   `unfixed_cve_list`, and the CveMatcher dirty/clean classification and
@@ -64,10 +73,12 @@ companion icsbom 2.0.0 requires `ics_sbom_libs >= 2.0.0`.
 ### Notes
 
 - Known limitation (tracked in icsbom#23 / icsbom#24): full-coverage
-  Yocto scans make human-readable reports very large — the text-report
-  render was measured at 73 GB RSS / 70+ minutes incomplete on one image
-  export (1.4 GB file when it completes). The output redesign with
-  distinct-CVE summaries and per-package caps is planned downstream.
+  Yocto scans make reports very large — the text-report render was
+  measured at 73 GB RSS / 70+ minutes incomplete on one image export
+  (1.4 GB file when it completes). The libs side now caps match-table
+  enumeration (`max_cves_per_package`, default 25); the downstream half
+  (distinct-CVE summaries in icsbom reports, VEX-writer dedup in
+  icsbom#24) is still pending.
 - `-t recipes` mode remains supported; recipe docs scanned as entries
   carry no fixed-in-build annotations (runtime packages are the marked
   unit).

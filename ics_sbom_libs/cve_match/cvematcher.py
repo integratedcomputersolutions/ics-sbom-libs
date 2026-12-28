@@ -143,7 +143,20 @@ class CveMatcher:
             else:
                 self.clean_package_count += 1
 
-    def create_match_table(self, table_output: MatchTableOutput = MatchTableOutput.All):
+    def create_match_table(
+        self,
+        table_output: MatchTableOutput = MatchTableOutput.All,
+        max_cves_per_package: int | None = 25,
+    ):
+        """Render the match results table.
+
+        max_cves_per_package caps how many CVEs are enumerated in each package's cell;
+        the remainder is summarized as "…and N more (severity breakdown)" so no count is
+        lost. None disables the cap. CVE Count, severity columns, and the Totals row
+        always report true numbers. Machine-readable outputs (CSV, VEX) carry the
+        complete lists; the cap exists because rendering millions of cells explodes
+        memory long before a file is written (icsbom#23).
+        """
         match_table = table.Table(title="CVE Results", row_styles=["dim", ""], expand=True)
         match_table.add_column(header="Package", style="green")
         match_table.add_column(header="Version", style="magenta")
@@ -160,11 +173,24 @@ class CveMatcher:
             vuln_info = result.get_severity_info()
             if result.cve_list and table_output != MatchTableOutput.WithoutCvesOnly:
                 sorted_cves = sorted(result.cve_list)
+                shown_cves = sorted_cves if max_cves_per_package is None else sorted_cves[:max_cves_per_package]
                 formated_cves = " ".join(
                     f"{vulnerability_styles[cve.severity].indicator}{cve.generate_cve_link_text()}"
                     + (" (fixed in build)" if cve.cve_number in result.fixed_cves else "")
-                    for cve in sorted_cves
+                    for cve in shown_cves
                 )
+                if max_cves_per_package is not None and len(sorted_cves) > len(shown_cves):
+                    shown_count = len(shown_cves)
+                    remaining = sorted_cves[shown_count:]
+                    breakdown = []
+                    for severity in ("NONE", "LOW", "MEDIUM", "HIGH", "CRITICAL"):
+                        severity_count = sum(1 for cve in remaining if cve.severity == severity)
+                        if severity_count:
+                            breakdown.append(f"{severity}: {severity_count}")
+                    fixed_count = sum(1 for cve in remaining if cve.cve_number in result.fixed_cves)
+                    if fixed_count:
+                        breakdown.append(f"fixed in build: {fixed_count}")
+                    formated_cves += f" …and {len(remaining)} more ({', '.join(breakdown)})"
                 match_table.add_row(
                     f"{result.name}",
                     f"{result.version}",
