@@ -335,6 +335,17 @@ class TestTarballIntegration(YoctoResolutionTestCase):
         doc = self.parse(self.OLD_STYLE, "recipes")
         self.assertFalse(getattr(doc, "fixed_in_build", {}))
 
+    def test_merged_document_keeps_only_packages(self):
+        # ics-sbom-libs#51: the tarball aggregate must not carry the collections
+        # nothing downstream reads; relationships are resolution-internal only.
+        doc = self.parse(self.OLD_STYLE, "packages")
+        self.assertEqual(len(doc.packages), 1)
+        self.assertEqual(len(doc.files), 0)
+        self.assertEqual(len(doc.snippets), 0)
+        self.assertEqual(len(doc.annotations), 0)
+        self.assertEqual(len(doc.extracted_licensing_info), 0)
+        self.assertEqual(len(doc.relationships), 0)
+
 
 class TestFixedInBuildExtraction(unittest.TestCase):
     def setUp(self):

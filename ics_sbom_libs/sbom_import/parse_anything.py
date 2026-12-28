@@ -497,6 +497,7 @@ class FilteredParser:
         files = unique_files
 
         seen_namespaces: set[str] = set()
+        all_relationships: list = []
         for file in (pbar := tqdm(files, desc="Processing packages", unit="package")):
             if name_filter.search(file.name):
                 continue
@@ -518,12 +519,16 @@ class FilteredParser:
                     continue
                 seen_namespaces.add(namespace)
 
+            # The merged aggregate keeps only what downstream consumers read:
+            # packages. files/snippets/annotations/extracted_licensing_info are
+            # never merged, and relationships are collected locally for recipe
+            # resolution only — a 12k-package export otherwise retains hundreds
+            # of thousands of objects nothing reads, pushing parse-phase peak
+            # memory toward ~9 GB (ics-sbom-libs#51). Contract note: parse() on
+            # a tarball returns packages (+ the fixed_in_build side channel);
+            # single-file and directory parses are unchanged.
             doc.packages += file_doc.packages
-            doc.files += file_doc.files
-            doc.snippets += file_doc.snippets
-            doc.annotations += file_doc.annotations
-            doc.relationships += file_doc.relationships
-            doc.extracted_licensing_info += file_doc.extracted_licensing_info
+            all_relationships += file_doc.relationships
 
         # Recipe documents the selection excluded (e.g. -t packages) are parsed as
         # metadata: the runtime packages generated from them inherit the recipe's
@@ -553,7 +558,7 @@ class FilteredParser:
             for pkg in file_doc.packages:
                 recipe_index.setdefault(pkg.spdx_id, pkg)
 
-        enriched = inherit_recipe_cpes(doc.packages, recipe_index, doc.relationships)
+        enriched = inherit_recipe_cpes(doc.packages, recipe_index, all_relationships)
         if enriched:
             log.debug(
                 f"Inherited recipe CPEs for {enriched} packages "
@@ -564,7 +569,7 @@ class FilteredParser:
         # doc.fixed_in_build maps a package spdx_id to a yocto_recipe.FixedInBuild.
         # The matcher reads it with getattr, so non-Yocto documents and the -l lookup
         # path (which builds its own document) are unaffected.
-        fixed_in_build = fixed_in_build_from_recipes(doc.packages, doc.relationships, recipe_index)
+        fixed_in_build = fixed_in_build_from_recipes(doc.packages, all_relationships, recipe_index)
         if fixed_in_build:
             doc.fixed_in_build = fixed_in_build
             log.debug(f"Marked {len(fixed_in_build)} packages with recipe fixed-in-build CVEs.")
