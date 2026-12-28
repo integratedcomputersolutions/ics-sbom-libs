@@ -26,6 +26,7 @@ from spdx_tools.spdx.model import SpdxNoAssertion
 from ics_sbom_libs.sbom_import.parse_anything import FilteredParser
 from ics_sbom_libs.sbom_import.yocto_recipe import (
     build_recipe_index,
+    fixed_in_build_from_recipes,
     inherit_recipe_cpes,
     is_recipe_doc,
     resolve_recipe_packages,
@@ -312,6 +313,66 @@ class TestTarballIntegration(YoctoResolutionTestCase):
         pkgs = self.by_name(doc)
         self.assertEqual(sorted(pkgs), ["orphan"])
         self.assertEqual(pkgs["orphan"].external_references, [])
+        self.assertFalse(hasattr(doc, "fixed_in_build"))
+
+    def test_packages_mode_marks_fixed_in_build(self):
+        doc = self.parse(self.OLD_STYLE, "packages")
+        fixed = getattr(doc, "fixed_in_build", {})
+        self.assertIn("SPDXRef-Package-libacl-rt", fixed)
+        entry = fixed["SPDXRef-Package-libacl-rt"]
+        self.assertEqual(entry.cves, ("CVE-2021-1234",))
+        self.assertIn("libacl", entry.note)
+        self.assertIn("CVE-2021-1234", entry.note)
+
+    def test_default_mode_marks_runtime_packages(self):
+        doc = self.parse(self.OLD_STYLE, None)
+        fixed = getattr(doc, "fixed_in_build", {})
+        self.assertEqual(fixed["SPDXRef-Package-libacl-rt"].cves, ("CVE-2021-1234",))
+
+    def test_recipes_mode_has_no_runtime_packages_to_mark(self):
+        # Recipe docs are scan entries here and carry no GENERATED_FROM edge, so there
+        # is nothing to annotate; the attribute is simply absent.
+        doc = self.parse(self.OLD_STYLE, "recipes")
+        self.assertFalse(getattr(doc, "fixed_in_build", {}))
+
+
+class TestFixedInBuildExtraction(unittest.TestCase):
+    def setUp(self):
+        self.recipe = model_package("libfoo", "SPDXRef-Recipe-libfoo")
+        self.pkg = model_package("libfoo-rt", "SPDXRef-Package-libfoo-rt")
+        self.rels = [
+            Relationship(
+                "SPDXRef-Package-libfoo-rt",
+                RelationshipType.GENERATED_FROM,
+                "DocumentRef-recipe-libfoo:SPDXRef-Recipe-libfoo",
+            )
+        ]
+        self.index = {"SPDXRef-Recipe-libfoo": self.recipe}
+
+    def test_extracts_multiple_cves_sorted_and_deduped_with_note(self):
+        self.recipe.source_info = "CVEs fixed: CVE-2022-33099 CVE-2022-28805 CVE-2022-28805"
+        fixed = fixed_in_build_from_recipes([self.pkg], self.rels, self.index)
+        entry = fixed["SPDXRef-Package-libfoo-rt"]
+        self.assertEqual(entry.cves, ("CVE-2022-28805", "CVE-2022-33099"))
+        self.assertIn("libfoo", entry.note)
+        self.assertIn(self.recipe.source_info, entry.note)
+
+    def test_no_cve_ids_yields_no_entry(self):
+        self.recipe.source_info = "Some free text without identifiers"
+        self.assertEqual(fixed_in_build_from_recipes([self.pkg], self.rels, self.index), {})
+
+    def test_missing_source_info_yields_no_entry(self):
+        self.recipe.source_info = None
+        self.assertEqual(fixed_in_build_from_recipes([self.pkg], self.rels, self.index), {})
+
+    def test_long_cve_identifiers(self):
+        self.recipe.source_info = "CVEs fixed: CVE-2019-1010204"
+        fixed = fixed_in_build_from_recipes([self.pkg], self.rels, self.index)
+        self.assertEqual(fixed["SPDXRef-Package-libfoo-rt"].cves, ("CVE-2019-1010204",))
+
+    def test_unresolved_package_yields_no_entry(self):
+        self.recipe.source_info = "CVEs fixed: CVE-2022-28805"
+        self.assertEqual(fixed_in_build_from_recipes([self.pkg], [], self.index), {})
 
 
 if __name__ == "__main__":

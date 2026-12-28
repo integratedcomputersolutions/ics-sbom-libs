@@ -129,13 +129,17 @@ class CveMatcher:
         self.clean_package_count = 0
         self.total_cve_count = 0
 
-        self.result_list = process(self.spdx_document, self.db_path)
+        fixed_in_build = getattr(self.spdx_document, "fixed_in_build", None)
+        self.result_list = process(self.spdx_document, self.db_path, fixed_in_build)
         self.scanTime = str(datetime.datetime.now(datetime.timezone.utc)).replace(" ", "T")[:-7] + "Z"
 
         for result in self.result_list:
-            if result.cve_list:
+            # Counts report unfixed CVEs; fixed-in-build CVEs remain visible on the
+            # result but do not make a package dirty (ics-sbom-libs#35).
+            unfixed = result.unfixed_cve_list
+            if unfixed:
                 self.dirty_package_count += 1
-                self.total_cve_count += len(result.cve_list)
+                self.total_cve_count += len(unfixed)
             else:
                 self.clean_package_count += 1
 
@@ -158,12 +162,13 @@ class CveMatcher:
                 sorted_cves = sorted(result.cve_list)
                 formated_cves = " ".join(
                     f"{vulnerability_styles[cve.severity].indicator}{cve.generate_cve_link_text()}"
+                    + (" (fixed in build)" if cve.cve_number in result.fixed_cves else "")
                     for cve in sorted_cves
                 )
                 match_table.add_row(
                     f"{result.name}",
                     f"{result.version}",
-                    f"{len(result.cve_list)}",
+                    f"{len(result.unfixed_cve_list)}",
                     f'{vuln_info["NONE"]}',
                     f'{vuln_info["LOW"]}',
                     f'{vuln_info["MEDIUM"]}',
@@ -172,7 +177,7 @@ class CveMatcher:
                     f"{formated_cves}",
                 )
 
-                vuln_info_counts["Total"] += len(result.cve_list)
+                vuln_info_counts["Total"] += len(result.unfixed_cve_list)
                 for severity in list(vuln_info_counts.keys())[1:]:
                     vuln_info_counts[severity] += vuln_info[severity]
 
@@ -207,7 +212,8 @@ class CveMatcher:
         vuln_info_counts = {"Total": 0, "NONE": 0, "LOW": 0, "MEDIUM": 0, "HIGH": 0, "CRITICAL": 0}
         for result in self.result_list:
             vuln_info = result.get_severity_info()
-            vuln_info_counts["Total"] += len(result.cve_list)
+            # Fixed-in-build CVEs are excluded from totals by default (ics-sbom-libs#35).
+            vuln_info_counts["Total"] += len(result.unfixed_cve_list)
             for severity in list(vuln_info_counts.keys())[1:]:
                 vuln_info_counts[severity] += vuln_info[severity]
 
@@ -217,7 +223,7 @@ class CveMatcher:
         return str(self.create_match_table())
 
 
-def process(spdx_document: SPDXDocument, db_path: pathlib.Path):
+def process(spdx_document: SPDXDocument, db_path: pathlib.Path, fixed_in_build: dict | None = None):
     results_list = []
     unique_cpes = {}
     use_parallel = os.environ["MATCH_USE_PARALLEL"].upper() == "TRUE" if "MATCH_USE_PARALLEL" in os.environ else True
@@ -229,7 +235,8 @@ def process(spdx_document: SPDXDocument, db_path: pathlib.Path):
     if use_parallel:
         with ProcessPoolExecutor() as executor:
             future_to_package = {
-                executor.submit(process_spdx_package, package, db_path): package for package in spdx_document.packages
+                executor.submit(process_spdx_package, package, db_path, fixed_in_build): package
+                for package in spdx_document.packages
             }
             for future in as_completed(future_to_package):
                 package = future_to_package[future]
@@ -243,7 +250,7 @@ def process(spdx_document: SPDXDocument, db_path: pathlib.Path):
                 package_pbar.update()
     else:
         for package in spdx_document.packages:
-            result, unique_cpes_partial = process_spdx_package(package, db_path)
+            result, unique_cpes_partial = process_spdx_package(package, db_path, fixed_in_build)
             match_results.update(result)
             for cpe, packages in unique_cpes_partial.items():
                 if cpe not in unique_cpes:
@@ -288,6 +295,14 @@ def process(spdx_document: SPDXDocument, db_path: pathlib.Path):
                 continue
             assigned.add(package.name)
             match_results[package.name].cve_list += cpe.cve_list
+
+    # fixed_cves annotate matched CVEs only: a recipe can fix a CVE whose NVD ranges do
+    # not cover this version, and keeping an annotation for a CVE that never matched
+    # would misreport the fixed count.
+    for result in match_results.values():
+        if result.fixed_cves:
+            matched = {v.cve_number for v in result.cve_list}
+            result.fixed_cves = {num: note for num, note in result.fixed_cves.items() if num in matched}
 
     return list(match_results.values())
 
@@ -431,8 +446,12 @@ def generate_cpe_list(ext_refs) -> list[str]:
     return cpe_list
 
 
-def process_spdx_package(spdx_package, db_path):
+def process_spdx_package(spdx_package, db_path, fixed_in_build=None):
     match = MatchResult(name=spdx_package.name, version=spdx_package.version)
+    if fixed_in_build:
+        entry = fixed_in_build.get(spdx_package.spdx_id)
+        if entry:
+            match.fixed_cves = dict.fromkeys(entry.cves, entry.note)
     unique_cpes = {}
     match_results = {}
 
