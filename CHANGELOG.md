@@ -53,6 +53,15 @@ companion icsbom 2.0.0 requires `ics_sbom_libs >= 2.0.0`.
   mark fixed entries "(fixed in build)" and report
   "N CVEs (M fixed in build)". `cve_list` itself stays complete, so
   consumers keep full visibility and output layers choose how to show it.
+- **Tarball parsing keeps only what downstream reads** (#51): the merged
+  aggregate from `_parse_tar` no longer retains `files`, `snippets`,
+  `annotations`, or `extracted_licensing_info`, and `relationships` are
+  collected internally for recipe resolution only. Measured on the Feb
+  2024 raspberrypi4-64 export: parse peak RSS 0.36 → 0.31 GB with
+  identical results (4,198 packages; 177 fixed-in-build, 4,195
+  CPE-bearing — unchanged). Contract change: `parse()` on a tarball
+  returns packages (+ the `fixed_in_build` side channel); single-file
+  and directory parses are unchanged.
 
 ### Fixed
 
